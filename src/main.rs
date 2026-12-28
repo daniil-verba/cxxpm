@@ -38,15 +38,66 @@ fn compiler_kind(program: &str) -> CompilerKind {
     }
 }
 
-fn is_program_available(program: &str) -> bool {
-    let mut cmd = Command::new(program);
-    if compiler_kind(program) == CompilerKind::Msvc {
-        cmd.arg("/Bv");
-    } else {
-        cmd.arg("--version");
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+}
+
+fn program_in_path(program: &str) -> bool {
+    let program_path = Path::new(program);
+    if program_path.components().count() > 1 || program_path.is_absolute() {
+        return is_executable_file(program_path);
     }
 
-    cmd.stdout(Stdio::null())
+    let Some(path_var) = env::var_os("PATH") else {
+        return false;
+    };
+
+    for directory in env::split_paths(&path_var) {
+        if is_executable_file(&directory.join(program)) {
+            return true;
+        }
+
+        if cfg!(windows) {
+            let extensions =
+                env::var("PATHEXT").unwrap_or_else(|_| String::from(".COM;.EXE;.BAT;.CMD"));
+            for extension in extensions.split(';') {
+                let extension = extension.trim();
+                if extension.is_empty() {
+                    continue;
+                }
+                let extension = if extension.starts_with('.') {
+                    extension.to_string()
+                } else {
+                    format!(".{extension}")
+                };
+                if is_executable_file(&directory.join(format!("{program}{extension}"))) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
+
+fn is_program_available(program: &str) -> bool {
+    if compiler_kind(program) == CompilerKind::Msvc {
+        return program_in_path(program);
+    }
+
+    Command::new(program)
+        .arg("--version")
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(|status| status.success())
@@ -454,7 +505,7 @@ fn parse_manifest(content: &str, source: &str) -> Result<Config, String> {
 
                 match key {
                     "name" => {
-                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        let parsed = parse_toml_string(value).map_err(error)?;
                         if !is_valid_package_name(&parsed) {
                             return Err(error(format!(
                                 "invalid package name `{parsed}`: use only ASCII letters, digits, `_`, `-`, and do not start with a digit"
@@ -464,14 +515,14 @@ fn parse_manifest(content: &str, source: &str) -> Result<Config, String> {
                         name_seen = true;
                     }
                     "version" => {
-                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        let parsed = parse_toml_string(value).map_err(error)?;
                         if parsed.trim().is_empty() {
                             return Err(error(String::from("package version cannot be empty")));
                         }
                         cfg.version = parsed;
                     }
                     "standard" => {
-                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        let parsed = parse_toml_string(value).map_err(error)?;
                         cfg.standard = normalize_standard(&parsed).ok_or_else(|| {
                             error(format!(
                                 "invalid C++ standard `{parsed}`: expected a value like `C++17`"
@@ -479,10 +530,10 @@ fn parse_manifest(content: &str, source: &str) -> Result<Config, String> {
                         })?;
                     }
                     "cmake" => {
-                        cfg.cmake = parse_toml_bool(value).map_err(&error)?;
+                        cfg.cmake = parse_toml_bool(value).map_err(error)?;
                     }
                     "profile" => {
-                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        let parsed = parse_toml_string(value).map_err(error)?;
                         cfg.profile = Profile::parse(&parsed).ok_or_else(|| {
                             error(format!(
                                 "invalid profile `{parsed}`: expected `debug` or `release`"
@@ -498,7 +549,7 @@ fn parse_manifest(content: &str, source: &str) -> Result<Config, String> {
                 if !is_valid_package_name(key) {
                     return Err(error(format!("invalid dependency name `{key}`")));
                 }
-                let version = parse_toml_string(value).map_err(&error)?;
+                let version = parse_toml_string(value).map_err(error)?;
                 if version.trim().is_empty() {
                     return Err(error(format!("dependency `{key}` has an empty version")));
                 }
