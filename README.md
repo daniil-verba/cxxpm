@@ -7,7 +7,7 @@ A cross-platform C++ package manager and build tool written in Rust with **zero 
 ## Features
 
 - Scaffold C++ projects with `cxxpm new` or initialize existing directories with `cxxpm init`
-- Native builds with `g++`/`CXX` and automatic CMake builds when `CMakeLists.txt` is present
+- Native builds with automatic compiler detection (GCC, Clang, MSVC, or `CXX`) and automatic CMake builds when `CMakeLists.txt` is present
 - Debug and Release build profiles (`--debug`, `--release`)
 - `cxxpm run` builds the project first and then runs the resulting binary (like `cargo run`)
 - Optional CMake project generation with `cxxpm new --cmake` / `cxxpm init --cmake`
@@ -17,46 +17,71 @@ A cross-platform C++ package manager and build tool written in Rust with **zero 
 ## Requirements
 
 - Rust 1.85+ (edition 2024) and Cargo to build `cxxpm`
-- A C++ compiler (`g++` or a compiler set via the `CXX` environment variable)
+- A C++ compiler: GCC or Clang on Linux/macOS, MSVC/Clang/GCC on Windows, or any compiler set via `CXX`
 - CMake 3.14+ when building a project that contains `CMakeLists.txt`
 
 ## Installation
 
-### From source (Linux / macOS)
+### Linux / macOS
 
 ```bash
-git clone https://github.com/daniil-verba/cpm.git
-cd cpm
+git clone https://github.com/daniil-verba/cxxpm.git
+cd cxxpm
 ./install.sh
 ```
 
-`install.sh` builds the release binary with Cargo and installs `cxxpm` to `/usr/local/bin`.
-You can override the destination directory:
+`install.sh` builds the release binary with Cargo, installs `cxxpm` to `~/.cxxpm/bin`,
+creates `~/.cxxpm/env`, and adds a managed PATH entry to your shell profiles
+(`~/.profile`, `~/.bashrc`, `~/.zprofile`/`~/.zshrc`, and Fish config when present) — similar to Cargo/rustup.
+
+Reload your shell or run:
 
 ```bash
+source ~/.cxxpm/env
+cxxpm --version
+```
+
+You can customize the home and destination directories:
+
+```bash
+CXXPM_HOME="$HOME/.custom-cxxpm" ./install.sh
+# or install the binary into a custom directory (still added to PATH):
 INSTALL_DIR="$HOME/.local/bin" ./install.sh
 ```
 
-### Manual installation
-
-```bash
-cargo build --release
-# Linux / macOS
-cp target/release/cxxpm /usr/local/bin/cxxpm
-```
-
-On Windows, `cargo build --release` produces `target\release\cxxpm.exe`; copy it into a directory from your `PATH`, or run:
+### Windows (PowerShell)
 
 ```powershell
+git clone https://github.com/daniil-verba/cxxpm.git
+cd cxxpm
+.\install.ps1
+```
+
+`install.ps1` builds `target\release\cxxpm.exe`, copies it to
+`%USERPROFILE%\.cxxpm\bin\cxxpm.exe`, and adds that directory to the user `PATH`.
+Custom home: `.\install.ps1 -CxxpmHome "D:\Tools\cxxpm"`.
+Open a new terminal after installation.
+
+### Cargo-style installation
+
+`cxxpm` is a normal zero-dependency Rust crate, so you can also install it with Cargo:
+
+```bash
 cargo install --path .
 ```
+
+This places `cxxpm` in Cargo's bin directory (`~/.cargo/bin`), which Cargo already manages on `PATH`.
 
 ### Uninstall
 
 ```bash
+# Linux / macOS: removes the binary, cxxpm env file, and managed PATH entries
 ./uninstall.sh
 # or
 ./install.sh --uninstall
+
+# Windows PowerShell
+.\install.ps1 -Uninstall
 ```
 
 ## Usage

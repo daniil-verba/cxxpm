@@ -7,45 +7,27 @@ RED='\033[0;31m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
-BINARY_NAME="cxxpm"
-TARGET_PATH="$INSTALL_DIR/$BINARY_NAME"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CXXPM_HOME="${CXXPM_HOME:-$HOME/.cxxpm}"
+BIN_DIR="${INSTALL_DIR:-$CXXPM_HOME/bin}"
+BINARY_NAME="cxxpm"
+TARGET_PATH="$BIN_DIR/$BINARY_NAME"
+ENV_FILE="$CXXPM_HOME/env"
 SOURCE_BINARY="$SCRIPT_DIR/target/release/$BINARY_NAME"
+MARKER_START="# >>> cxxpm initialize >>>"
+MARKER_END="# <<< cxxpm initialize <<<"
+
+export CXXPM_HOME
+if [ -n "${INSTALL_DIR:-}" ]; then
+    export INSTALL_DIR
+fi
 
 log_info() { echo -e "${BLUE}-->${NC} $1"; }
 log_error() { echo -e "${RED}Error:${NC} $1" >&2; }
 log_success() { echo -e "${GREEN}-->${NC} $1"; }
 
-run_privileged() {
-    if [ "$(id -u)" -eq 0 ]; then
-        "$@"
-    elif command -v sudo >/dev/null 2>&1; then
-        sudo "$@"
-    else
-        log_error "Permission denied for '$1'. Re-run with sufficient permissions or set INSTALL_DIR."
-        exit 1
-    fi
-}
-
-uninstall() {
-    log_info "Uninstalling $BINARY_NAME from $TARGET_PATH..."
-    if [ -f "$TARGET_PATH" ]; then
-        if [ -w "$TARGET_PATH" ] || [ -w "$INSTALL_DIR" ]; then
-            rm -f "$TARGET_PATH"
-        else
-            run_privileged rm -f "$TARGET_PATH"
-        fi
-        log_success "$BINARY_NAME has been removed from $TARGET_PATH."
-    else
-        log_error "$BINARY_NAME is not found in $INSTALL_DIR (already uninstalled)."
-        exit 1
-    fi
-}
-
 if [ "${1:-}" = "--uninstall" ] || [ "${1:-}" = "-u" ]; then
-    uninstall
-    exit 0
+    exec "$SCRIPT_DIR/uninstall.sh"
 fi
 
 if [ ! -f "$SCRIPT_DIR/Cargo.toml" ]; then
@@ -68,14 +50,68 @@ if [ ! -f "$SOURCE_BINARY" ]; then
 fi
 
 log_info "Installing $BINARY_NAME to $TARGET_PATH..."
-if mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ]; then
-    cp "$SOURCE_BINARY" "$TARGET_PATH"
-    chmod +x "$TARGET_PATH"
-else
-    run_privileged mkdir -p "$INSTALL_DIR"
-    run_privileged cp "$SOURCE_BINARY" "$TARGET_PATH"
-    run_privileged chmod +x "$TARGET_PATH"
+mkdir -p "$BIN_DIR"
+cp "$SOURCE_BINARY" "$TARGET_PATH"
+chmod +x "$TARGET_PATH"
+
+mkdir -p "$CXXPM_HOME"
+cat > "$ENV_FILE" <<EOF
+#!/bin/sh
+# cxxpm shell setup
+case ":\$PATH:" in
+    *":$BIN_DIR:"*) ;;
+    *) export PATH="$BIN_DIR:\$PATH" ;;
+esac
+EOF
+chmod +x "$ENV_FILE"
+
+add_profile_block() {
+    local profile_file="$1"
+    if grep -Fq "$MARKER_START" "$profile_file" 2>/dev/null; then
+        return
+    fi
+    {
+        printf '\n%s\n' "$MARKER_START"
+        printf 'if [ -f "%s" ]; then\n' "$ENV_FILE"
+        printf '    . "%s"\n' "$ENV_FILE"
+        printf 'fi\n'
+        printf '%s\n' "$MARKER_END"
+    } >> "$profile_file"
+}
+
+log_info "Updating PATH in shell profiles..."
+touch "$HOME/.profile"
+add_profile_block "$HOME/.profile"
+
+if [ -f "$HOME/.bashrc" ] || command -v bash >/dev/null 2>&1; then
+    touch "$HOME/.bashrc"
+    add_profile_block "$HOME/.bashrc"
+fi
+if [ -f "$HOME/.bash_profile" ]; then
+    add_profile_block "$HOME/.bash_profile"
+fi
+if [ -f "$HOME/.zshrc" ] || [ -f "$HOME/.zprofile" ] || command -v zsh >/dev/null 2>&1; then
+    if [ -f "$HOME/.zshrc" ] || command -v zsh >/dev/null 2>&1; then
+        touch "$HOME/.zshrc"
+        add_profile_block "$HOME/.zshrc"
+    fi
+    if [ -f "$HOME/.zprofile" ]; then
+        add_profile_block "$HOME/.zprofile"
+    fi
+fi
+
+if command -v fish >/dev/null 2>&1 || [ -d "$HOME/.config/fish" ]; then
+    FISH_CONF_DIR="$HOME/.config/fish/conf.d"
+    mkdir -p "$FISH_CONF_DIR"
+    cat > "$FISH_CONF_DIR/cxxpm.fish" <<EOF
+if not contains -- "$BIN_DIR" \$PATH
+    set -gx PATH "$BIN_DIR" \$PATH
+end
+EOF
 fi
 
 log_success "Success! $BINARY_NAME installed to $TARGET_PATH"
-echo "You can now use it anywhere by typing: $BINARY_NAME"
+echo "PATH configuration was added to your shell profiles."
+echo "To use cxxpm in the current shell, run:"
+echo "    source \"$ENV_FILE\""
+echo "or open a new terminal and run: cxxpm --version"

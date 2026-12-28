@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Default build profile setting (`profile = "debug" | "release"`) in `cxxpm.toml`, overridable by CLI flags.
 - Strict, dependency-free `cxxpm.toml` parser with line-numbered errors, quoted `#` and escape handling, validation of names/standards/profile/cmake, and duplicate-key detection.
 - Unit tests for manifest parsing and serialization.
+- Cross-platform native compiler detection (GCC, Clang, MSVC, `clang-cl`, or `CXX`) with compiler-specific flags and C++ standard mapping.
+- Cargo-style user-level installers: `install.sh` for Linux/macOS and `install.ps1` for Windows, installing into `~/.cxxpm/bin` and managing PATH entries in shell profiles/user PATH.
+- Uninstallers clean up managed PATH entries and configuration files.
 
 ### Changed
 - Version is read from `Cargo.toml` via `CARGO_PKG_VERSION`.

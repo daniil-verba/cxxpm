@@ -10,7 +10,7 @@ use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::process::{self, Command, Stdio};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -18,6 +18,73 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum CommandStatus {
     Implemented,
     Todo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompilerKind {
+    GnuLike,
+    Msvc,
+}
+
+fn compiler_kind(program: &str) -> CompilerKind {
+    let file_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+
+    if stem == "cl" || stem == "clang-cl" {
+        CompilerKind::Msvc
+    } else {
+        CompilerKind::GnuLike
+    }
+}
+
+fn is_program_available(program: &str) -> bool {
+    let mut cmd = Command::new(program);
+    if compiler_kind(program) == CompilerKind::Msvc {
+        cmd.arg("/Bv");
+    } else {
+        cmd.arg("--version");
+    }
+
+    cmd.stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn detect_compiler() -> (String, CompilerKind) {
+    if let Ok(cxx) = env::var("CXX") {
+        let cxx = cxx.trim().to_string();
+        if !cxx.is_empty() {
+            let kind = compiler_kind(&cxx);
+            return (cxx, kind);
+        }
+    }
+
+    let candidates: &[&str] = if cfg!(windows) {
+        &["cl", "clang++", "g++"]
+    } else {
+        &["g++", "clang++", "c++"]
+    };
+
+    for candidate in candidates {
+        if is_program_available(candidate) {
+            return ((*candidate).to_string(), compiler_kind(candidate));
+        }
+    }
+
+    let fallback = if cfg!(windows) { "cl" } else { "g++" };
+    (fallback.to_string(), compiler_kind(fallback))
+}
+
+fn msvc_standard_flag(standard: &str) -> String {
+    match standard.trim_start_matches("C++") {
+        "11" | "14" => String::from("/std:c++14"),
+        "17" => String::from("/std:c++17"),
+        "20" => String::from("/std:c++20"),
+        _ => String::from("/std:c++latest"),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,18 +500,14 @@ fn parse_manifest(content: &str, source: &str) -> Result<Config, String> {
                 }
                 let version = parse_toml_string(value).map_err(&error)?;
                 if version.trim().is_empty() {
-                    return Err(error(format!(
-                        "dependency `{key}` has an empty version"
-                    )));
+                    return Err(error(format!("dependency `{key}` has an empty version")));
                 }
                 if cfg.dependencies.insert(key.to_string(), version).is_some() {
                     return Err(error(format!("duplicate dependency `{key}`")));
                 }
             }
             "" => {
-                return Err(error(String::from(
-                    "key-value pair outside of a section",
-                )));
+                return Err(error(String::from("key-value pair outside of a section")));
             }
             _ => unreachable!(),
         }
@@ -482,10 +545,7 @@ impl Config {
         );
 
         for (dep, version) in &self.dependencies {
-            out.push_str(&format!(
-                "{dep} = \"{}\"\n",
-                escape_toml_string(version)
-            ));
+            out.push_str(&format!("{dep} = \"{}\"\n", escape_toml_string(version)));
         }
 
         out
@@ -898,9 +958,7 @@ fn new_command(args: &[String]) {
     }
 
     let Some(path) = path else {
-        eprintln!(
-            "Usage: cxxpm new [--cmake] <PATH>\n\nFor more information, try '--help'."
-        );
+        eprintln!("Usage: cxxpm new [--cmake] <PATH>\n\nFor more information, try '--help'.");
         process::exit(1);
     };
 
@@ -1007,10 +1065,10 @@ fn build(profile_override: Option<Profile>) -> PathBuf {
     }
 
     if config.cmake {
+        eprintln!("error: `cmake = true` is set in cxxpm.toml, but CMakeLists.txt was not found.");
         eprintln!(
-            "error: `cmake = true` is set in cxxpm.toml, but CMakeLists.txt was not found."
+            "Create CMakeLists.txt (for example, run `cxxpm init --cmake`) or set `cmake = false`."
         );
-        eprintln!("Create CMakeLists.txt (for example, run `cxxpm init --cmake`) or set `cmake = false`.");
         process::exit(1);
     }
 
@@ -1041,35 +1099,79 @@ fn build(profile_override: Option<Profile>) -> PathBuf {
         .join(&config.name)
         .with_extension(env::consts::EXE_EXTENSION);
 
-    let compiler = env::var("CXX").unwrap_or_else(|_| String::from("g++"));
-    let std_flag = format!("-std={}", config.standard.to_lowercase());
+    let (compiler, kind) = detect_compiler();
 
     println!(
-        "Compiling {} v{} ({})...",
+        "Compiling {} v{} ({}) with {}...",
         config.name,
         config.version,
-        profile.dir_name()
+        profile.dir_name(),
+        compiler
     );
 
     let mut cmd = Command::new(&compiler);
-    cmd.args(&cpp_files)
-        .arg(&std_flag)
-        .arg("-Wall")
-        .arg("-Wextra");
 
-    match profile {
-        Profile::Debug => {
-            cmd.arg("-g").arg("-O0");
+    match kind {
+        CompilerKind::GnuLike => {
+            let std_flag = format!("-std={}", config.standard.to_lowercase());
+
+            cmd.args(&cpp_files)
+                .arg(&std_flag)
+                .arg("-Wall")
+                .arg("-Wextra");
+
+            match profile {
+                Profile::Debug => {
+                    cmd.arg("-g").arg("-O0");
+                }
+                Profile::Release => {
+                    cmd.arg("-O3").arg("-DNDEBUG");
+                }
+            }
+
+            cmd.arg("-o").arg(&output_bin);
+
+            if Path::new("include").is_dir() {
+                cmd.arg("-Iinclude");
+            }
         }
-        Profile::Release => {
-            cmd.arg("-O3").arg("-DNDEBUG");
+        CompilerKind::Msvc => {
+            let obj_dir = build_dir.join("obj");
+            if let Err(e) = fs::create_dir_all(&obj_dir) {
+                eprintln!(
+                    "error: failed to create directory `{}`: {e}",
+                    obj_dir.display()
+                );
+                process::exit(1);
+            }
+
+            let mut obj_prefix = obj_dir.display().to_string();
+            if !obj_prefix.ends_with('\\') && !obj_prefix.ends_with('/') {
+                obj_prefix.push(std::path::MAIN_SEPARATOR);
+            }
+
+            cmd.arg("/nologo")
+                .arg("/EHsc")
+                .arg("/W4")
+                .arg(msvc_standard_flag(&config.standard))
+                .arg(format!("/Fo{obj_prefix}"));
+
+            match profile {
+                Profile::Debug => {
+                    cmd.arg("/Zi").arg("/Od");
+                }
+                Profile::Release => {
+                    cmd.arg("/O2").arg("/DNDEBUG");
+                }
+            }
+
+            if Path::new("include").is_dir() {
+                cmd.arg("/Iinclude");
+            }
+
+            cmd.args(&cpp_files)
+                .arg(format!("/Fe{}", output_bin.display()));
         }
-    }
-
-    cmd.arg("-o").arg(&output_bin);
-
-    if Path::new("include").is_dir() {
-        cmd.arg("-Iinclude");
     }
 
     let status = cmd.status();
@@ -1342,7 +1444,10 @@ fmt = \"10.2.1\" # trailing comment\n";
         assert_eq!(cfg.standard, "C++20");
         assert!(cfg.cmake);
         assert_eq!(cfg.profile, Profile::Release);
-        assert_eq!(cfg.dependencies.get("fmt").map(String::as_str), Some("10.2.1"));
+        assert_eq!(
+            cfg.dependencies.get("fmt").map(String::as_str),
+            Some("10.2.1")
+        );
     }
 
     #[test]
@@ -1392,6 +1497,26 @@ fmt = \"10.2.1\" # trailing comment\n";
         let content = "[package]\nname = \"app\n";
         let error = parse_manifest(content, "cxxpm.toml").unwrap_err();
         assert!(error.contains("unterminated string"), "{error}");
+    }
+
+    #[test]
+    fn detects_compiler_kind() {
+        assert_eq!(compiler_kind("g++"), CompilerKind::GnuLike);
+        assert_eq!(compiler_kind("/usr/bin/clang++"), CompilerKind::GnuLike);
+        assert_eq!(compiler_kind("cl"), CompilerKind::Msvc);
+        assert_eq!(
+            compiler_kind(r"C:\Program Files\MSVC\bin\cl.exe"),
+            CompilerKind::Msvc
+        );
+        assert_eq!(compiler_kind("clang-cl"), CompilerKind::Msvc);
+    }
+
+    #[test]
+    fn maps_msvc_standard_flags() {
+        assert_eq!(msvc_standard_flag("C++14"), "/std:c++14");
+        assert_eq!(msvc_standard_flag("C++17"), "/std:c++17");
+        assert_eq!(msvc_standard_flag("C++20"), "/std:c++20");
+        assert_eq!(msvc_standard_flag("C++23"), "/std:c++latest");
     }
 
     #[test]
