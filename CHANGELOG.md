@@ -7,18 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- Nothing yet.
+
+### Changed
+- Nothing yet.
+
+### Fixed
+- Nothing yet.
+
+---
+
+## [0.2.0] - 2026-12-28
+
+### Added
+- Rust rewrite of `cxxpm` with zero external crate dependencies.
+- `new` and `init` commands for creating projects and initializing existing directories.
+- `build`, `run`, and `clean` commands.
+- Debug and Release build profiles via `--debug` / `--release` (`-r`), with separate `build/debug` and `build/release` directories.
+- Automatic CMake build mode when `CMakeLists.txt` is present in the project.
+- CMake availability check with platform-specific installation hints.
+- `--cmake` flag for `new` and `init` to generate a `CMakeLists.txt` while keeping `cxxpm.toml`.
+- `run` builds the project before running and forwards arguments to the program.
+- Data-driven command registry for `--help`, `--list`, and `help <command>`.
+- Commands that are not implemented yet now exit with an error instead of silently succeeding.
+
+### Changed
+- Version is read from `Cargo.toml` via `CARGO_PKG_VERSION`.
+- Installation scripts now build and install the Rust `cxxpm` binary instead of the legacy bash script.
+- README and CHANGELOG updated for the Rust version.
+
+### Fixed
+- `run` now propagates non-zero exit codes and signal exits correctly.
+
+---
+
 ## [0.1.0] - 2026-08-23
 
 ### Added
 - Initial release of CPM (CMake Project Manager).
 - Core commands: `new`, `build`, `run`, `test`, `clean`.
 - Auto-installation script with PATH configuration.
-
-### Changed
-- N/A
-
-### Fixed
-- N/A
 
 ---
 
