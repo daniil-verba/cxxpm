@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::sleep;
+use std::time::Duration;
 
 static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -445,6 +447,9 @@ fn cmake_project_builds_and_runs_both_profiles() {
     assert!(project.join("build/release/CMakeCache.txt").is_file());
     assert!(find_built_binary(&project, "release", "cmake_app").is_some());
 
+    // GNU make 3.81 (shipped with macOS) compares mtimes with one-second
+    // resolution, so make sure the edited source has a strictly newer mtime.
+    sleep(Duration::from_millis(1100));
     write_main_source(&project, ARGS_PROGRAM);
     let run_release = run_in(&project, &["run", "--release", "--", "cmake-arg"]);
     assert_failure(&run_release, 7);
