@@ -40,6 +40,14 @@ impl Profile {
             Profile::Release => "Release",
         }
     }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "debug" => Some(Profile::Debug),
+            "release" => Some(Profile::Release),
+            _ => None,
+        }
+    }
 }
 
 struct CommandSpec {
@@ -198,7 +206,257 @@ struct Config {
     version: String,
     standard: String,
     cmake: bool,
+    profile: Profile,
     dependencies: BTreeMap<String, String>,
+}
+
+fn is_valid_toml_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (index, ch) in line.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+        } else if ch == '#' {
+            return &line[..index];
+        }
+    }
+
+    line
+}
+
+fn parse_toml_string(value: &str) -> Result<String, String> {
+    let mut chars = value.chars();
+    if chars.next() != Some('"') {
+        return Err(String::from("expected a quoted string"));
+    }
+
+    let mut result = String::new();
+    let mut escaped = false;
+
+    while let Some(ch) = chars.next() {
+        if escaped {
+            match ch {
+                '"' => result.push('"'),
+                '\\' => result.push('\\'),
+                'n' => result.push('\n'),
+                'r' => result.push('\r'),
+                't' => result.push('\t'),
+                'b' => result.push('\u{0008}'),
+                'f' => result.push('\u{000C}'),
+                other => return Err(format!("invalid escape sequence `\\{other}`")),
+            }
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            if chars.next().is_some() {
+                return Err(String::from("unexpected characters after string value"));
+            }
+            return Ok(result);
+        } else {
+            result.push(ch);
+        }
+    }
+
+    Err(String::from("unterminated string value"))
+}
+
+fn parse_toml_bool(value: &str) -> Result<bool, String> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("expected `true` or `false`, found `{value}`")),
+    }
+}
+
+fn normalize_standard(value: &str) -> Option<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let number = lower.strip_prefix("c++")?;
+    if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) {
+        Some(format!("C++{number}"))
+    } else {
+        None
+    }
+}
+
+fn escape_toml_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+
+    out
+}
+
+fn parse_manifest(content: &str, source: &str) -> Result<Config, String> {
+    let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+    let mut cfg = Config::new("app");
+    let mut name_seen = false;
+    let mut package_seen = false;
+    let mut dependencies_seen = false;
+    let mut section = "";
+    let mut package_keys: BTreeMap<&str, usize> = BTreeMap::new();
+
+    for (line_index, raw_line) in content.lines().enumerate() {
+        let line_number = line_index + 1;
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let error = |message: String| format!("{source}:{line_number}: {message}");
+
+        if line.starts_with('[') {
+            if line.starts_with("[[") {
+                return Err(error(String::from("array tables are not supported")));
+            }
+            let Some(section_name) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .map(str::trim)
+            else {
+                return Err(error(String::from("malformed section header")));
+            };
+
+            match section_name {
+                "package" => {
+                    if package_seen {
+                        return Err(error(String::from("duplicate `[package]` section")));
+                    }
+                    package_seen = true;
+                    section = "package";
+                }
+                "dependencies" => {
+                    if dependencies_seen {
+                        return Err(error(String::from("duplicate `[dependencies]` section")));
+                    }
+                    dependencies_seen = true;
+                    section = "dependencies";
+                }
+                other => {
+                    return Err(error(format!("unknown section `[{other}]`")));
+                }
+            }
+            continue;
+        }
+
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            return Err(error(String::from("expected `key = value`")));
+        };
+        let key = raw_key.trim();
+        let value = raw_value.trim();
+
+        if !is_valid_toml_key(key) {
+            return Err(error(format!("invalid key `{key}`")));
+        }
+
+        match section {
+            "package" => {
+                if let Some(previous_line) = package_keys.insert(key, line_number) {
+                    return Err(error(format!(
+                        "duplicate key `{key}` (first defined on line {previous_line})"
+                    )));
+                }
+
+                match key {
+                    "name" => {
+                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        if !is_valid_package_name(&parsed) {
+                            return Err(error(format!(
+                                "invalid package name `{parsed}`: use only ASCII letters, digits, `_`, `-`, and do not start with a digit"
+                            )));
+                        }
+                        cfg.name = parsed;
+                        name_seen = true;
+                    }
+                    "version" => {
+                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        if parsed.trim().is_empty() {
+                            return Err(error(String::from("package version cannot be empty")));
+                        }
+                        cfg.version = parsed;
+                    }
+                    "standard" => {
+                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        cfg.standard = normalize_standard(&parsed).ok_or_else(|| {
+                            error(format!(
+                                "invalid C++ standard `{parsed}`: expected a value like `C++17`"
+                            ))
+                        })?;
+                    }
+                    "cmake" => {
+                        cfg.cmake = parse_toml_bool(value).map_err(&error)?;
+                    }
+                    "profile" => {
+                        let parsed = parse_toml_string(value).map_err(&error)?;
+                        cfg.profile = Profile::parse(&parsed).ok_or_else(|| {
+                            error(format!(
+                                "invalid profile `{parsed}`: expected `debug` or `release`"
+                            ))
+                        })?;
+                    }
+                    other => {
+                        return Err(error(format!("unknown key `{other}` in [package]")));
+                    }
+                }
+            }
+            "dependencies" => {
+                if !is_valid_package_name(key) {
+                    return Err(error(format!("invalid dependency name `{key}`")));
+                }
+                let version = parse_toml_string(value).map_err(&error)?;
+                if version.trim().is_empty() {
+                    return Err(error(format!(
+                        "dependency `{key}` has an empty version"
+                    )));
+                }
+                if cfg.dependencies.insert(key.to_string(), version).is_some() {
+                    return Err(error(format!("duplicate dependency `{key}`")));
+                }
+            }
+            "" => {
+                return Err(error(String::from(
+                    "key-value pair outside of a section",
+                )));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    if !name_seen {
+        return Err(format!(
+            "{source}: missing required key `name` in [package]"
+        ));
+    }
+
+    Ok(cfg)
 }
 
 impl Config {
@@ -208,18 +466,26 @@ impl Config {
             version: String::from("0.1.0"),
             standard: String::from("C++17"),
             cmake: false,
+            profile: Profile::Debug,
             dependencies: BTreeMap::new(),
         }
     }
 
     fn to_toml(&self) -> String {
         let mut out = format!(
-            "[package]\nname = \"{}\"\nversion = \"{}\"\nstandard = \"{}\"\ncmake = {}\n\n[dependencies]\n",
-            self.name, self.version, self.standard, self.cmake
+            "[package]\nname = \"{}\"\nversion = \"{}\"\nstandard = \"{}\"\ncmake = {}\nprofile = \"{}\"\n\n[dependencies]\n",
+            escape_toml_string(&self.name),
+            escape_toml_string(&self.version),
+            escape_toml_string(&self.standard),
+            self.cmake,
+            self.profile.dir_name(),
         );
 
-        for (dep, ver) in &self.dependencies {
-            out.push_str(&format!("{dep} = \"{ver}\"\n"));
+        for (dep, version) in &self.dependencies {
+            out.push_str(&format!(
+                "{dep} = \"{}\"\n",
+                escape_toml_string(version)
+            ));
         }
 
         out
@@ -228,43 +494,7 @@ impl Config {
     fn load(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
-
-        let mut cfg = Self::new("app");
-        let mut section = String::new();
-
-        for raw_line in content.lines() {
-            // FIX: Более безопасное удаление комментариев (игнорируем # внутри кавычек пока опустим для MVP)
-            let line = raw_line.split('#').next().unwrap_or("").trim();
-            if line.is_empty() {
-                continue;
-            }
-
-            if line.starts_with('[') && line.ends_with(']') {
-                section = line[1..line.len() - 1].trim().to_string();
-                continue;
-            }
-
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim();
-                let val = v.trim().trim_matches('"');
-
-                match section.as_str() {
-                    "package" => match key {
-                        "name" => cfg.name = val.to_string(),
-                        "version" => cfg.version = val.to_string(),
-                        "standard" => cfg.standard = val.to_string(),
-                        "cmake" => cfg.cmake = val.to_lowercase() == "true",
-                        _ => {}
-                    },
-                    "dependencies" => {
-                        cfg.dependencies.insert(key.to_string(), val.to_string());
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        Ok(cfg)
+        parse_manifest(&content, &path.display().to_string())
     }
 }
 
@@ -335,7 +565,7 @@ fn merge_profile(current: Option<Profile>, new: Profile) -> Profile {
     new
 }
 
-fn parse_build_profile(args: &[String]) -> Profile {
+fn parse_build_profile(args: &[String]) -> Option<Profile> {
     let mut profile = None;
 
     for arg in args {
@@ -361,10 +591,10 @@ fn parse_build_profile(args: &[String]) -> Profile {
         }
     }
 
-    profile.unwrap_or(Profile::Debug)
+    profile
 }
 
-fn parse_run_args(args: &[String]) -> (Profile, Vec<String>) {
+fn parse_run_args(args: &[String]) -> (Option<Profile>, Vec<String>) {
     let mut profile = None;
     let mut program_args = Vec::new();
     let mut index = 0;
@@ -398,7 +628,7 @@ fn parse_run_args(args: &[String]) -> (Profile, Vec<String>) {
         index += 1;
     }
 
-    (profile.unwrap_or(Profile::Debug), program_args)
+    (profile, program_args)
 }
 
 fn print_help() {
@@ -764,8 +994,9 @@ fn load_manifest() -> Config {
     }
 }
 
-fn build(profile: Profile) -> PathBuf {
+fn build(profile_override: Option<Profile>) -> PathBuf {
     let mut config = load_manifest();
+    let profile = profile_override.unwrap_or(config.profile);
     let cmake_lists = Path::new("CMakeLists.txt");
 
     // Если в репозитории есть CMakeLists.txt, собираем через CMake,
@@ -1017,7 +1248,7 @@ fn clean() {
     }
 }
 
-fn run(profile: Profile, extra_args: &[String]) {
+fn run(profile: Option<Profile>, extra_args: &[String]) {
     // Как в `cargo run`: сначала собираем проект, затем запускаем бинарник.
     let output_bin = build(profile);
 
@@ -1087,4 +1318,99 @@ fn add() {
 }
 fn remove() {
     not_implemented("remove");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_manifest_with_comments_and_escapes() {
+        let content = "\u{FEFF}[package]\n\
+name = \"my_app\" # comment\n\
+version = \"1.0.0#meta\"\n\
+standard = \"c++20\"\n\
+cmake = true\n\
+profile = \"release\"\n\
+\n\
+[dependencies]\n\
+fmt = \"10.2.1\" # trailing comment\n";
+
+        let cfg = parse_manifest(content, "cxxpm.toml").unwrap();
+        assert_eq!(cfg.name, "my_app");
+        assert_eq!(cfg.version, "1.0.0#meta");
+        assert_eq!(cfg.standard, "C++20");
+        assert!(cfg.cmake);
+        assert_eq!(cfg.profile, Profile::Release);
+        assert_eq!(cfg.dependencies.get("fmt").map(String::as_str), Some("10.2.1"));
+    }
+
+    #[test]
+    fn defaults_profile_to_debug() {
+        let content = "[package]\nname = \"app\"\n";
+        let cfg = parse_manifest(content, "cxxpm.toml").unwrap();
+        assert_eq!(cfg.profile, Profile::Debug);
+    }
+
+    #[test]
+    fn rejects_missing_name() {
+        let error = parse_manifest("[package]\nversion = \"1.0.0\"\n", "cxxpm.toml").unwrap_err();
+        assert!(error.contains("missing required key `name`"), "{error}");
+    }
+
+    #[test]
+    fn rejects_unknown_key_with_line_number() {
+        let content = "[package]\nname = \"app\"\nunknown = \"x\"\n";
+        let error = parse_manifest(content, "cxxpm.toml").unwrap_err();
+        assert!(error.contains("cxxpm.toml:3:"), "{error}");
+        assert!(error.contains("unknown key `unknown`"), "{error}");
+    }
+
+    #[test]
+    fn rejects_invalid_profile() {
+        let content = "[package]\nname = \"app\"\nprofile = \"fast\"\n";
+        let error = parse_manifest(content, "cxxpm.toml").unwrap_err();
+        assert!(error.contains("invalid profile `fast`"), "{error}");
+    }
+
+    #[test]
+    fn rejects_quoted_bool() {
+        let content = "[package]\nname = \"app\"\ncmake = \"true\"\n";
+        let error = parse_manifest(content, "cxxpm.toml").unwrap_err();
+        assert!(error.contains("expected `true` or `false`"), "{error}");
+    }
+
+    #[test]
+    fn rejects_duplicate_key() {
+        let content = "[package]\nname = \"app\"\nname = \"other\"\n";
+        let error = parse_manifest(content, "cxxpm.toml").unwrap_err();
+        assert!(error.contains("duplicate key `name`"), "{error}");
+    }
+
+    #[test]
+    fn rejects_unterminated_string() {
+        let content = "[package]\nname = \"app\n";
+        let error = parse_manifest(content, "cxxpm.toml").unwrap_err();
+        assert!(error.contains("unterminated string"), "{error}");
+    }
+
+    #[test]
+    fn roundtrips_escaped_values() {
+        let mut cfg = Config::new("my_app");
+        cfg.version = String::from("1.0.0\"x\\y");
+        cfg.profile = Profile::Release;
+        cfg.dependencies
+            .insert(String::from("some_lib"), String::from("^2.0"));
+
+        let serialized = cfg.to_toml();
+        let parsed = parse_manifest(&serialized, "cxxpm.toml").unwrap();
+
+        assert_eq!(parsed.name, cfg.name);
+        assert_eq!(parsed.version, cfg.version);
+        assert_eq!(parsed.profile, Profile::Release);
+        assert_eq!(
+            parsed.dependencies.get("some_lib").map(String::as_str),
+            Some("^2.0")
+        );
+    }
 }

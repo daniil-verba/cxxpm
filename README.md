@@ -84,14 +84,17 @@ cxxpm run --release
 ### Build and run profiles
 
 ```bash
-cxxpm build              # Debug (default)
+cxxpm build              # use profile from cxxpm.toml (Debug by default)
 cxxpm build --debug
 cxxpm build --release    # or: cxxpm build -r
 
-cxxpm run                # build Debug, then run
+cxxpm run                # build with configured profile, then run
 cxxpm run --release      # build Release, then run
 cxxpm run -- --help      # pass arguments to the program
 ```
+
+The default profile can be configured in `cxxpm.toml` with `profile = "debug"` or `profile = "release"`.
+Command-line flags (`--debug` / `--release`) override the manifest value.
 
 Build artifacts are placed in:
 
@@ -121,6 +124,7 @@ name = "my_app"
 version = "0.1.0"
 standard = "C++17"
 cmake = false
+profile = "debug"
 
 [dependencies]
 ```

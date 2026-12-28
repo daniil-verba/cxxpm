@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run` builds the project before running and forwards arguments to the program.
 - Data-driven command registry for `--help`, `--list`, and `help <command>`.
 - Commands that are not implemented yet now exit with an error instead of silently succeeding.
+- Default build profile setting (`profile = "debug" | "release"`) in `cxxpm.toml`, overridable by CLI flags.
+- Strict, dependency-free `cxxpm.toml` parser with line-numbered errors, quoted `#` and escape handling, validation of names/standards/profile/cmake, and duplicate-key detection.
+- Unit tests for manifest parsing and serialization.
 
 ### Changed
 - Version is read from `Cargo.toml` via `CARGO_PKG_VERSION`.
