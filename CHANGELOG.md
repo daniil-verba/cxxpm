@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cross-platform native compiler detection (GCC, Clang, MSVC, `clang-cl`, or `CXX`) with compiler-specific flags and C++ standard mapping.
 - Cargo-style user-level installers: `install.sh` for Linux/macOS and `install.ps1` for Windows, installing into `~/.cxxpm/bin` and managing PATH entries in shell profiles/user PATH.
 - Uninstallers clean up managed PATH entries and configuration files.
+- Integration test suite for CLI help/list/version, project scaffolding, manifest errors, native and CMake Debug/Release builds, `run` arguments, and exit-code propagation.
+- GitHub Actions CI running formatting, Clippy, tests, release build, and installer checks on Linux, macOS, and Windows.
 
 ### Changed
 - Version is read from `Cargo.toml` via `CARGO_PKG_VERSION`.

@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets
+
+      - name: Build release binary
+        run: cargo build --release
+
+  installers:
+    name: Test installers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Unix installer
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ORIGINAL_HOME="$HOME"
+          TEST_HOME="$(mktemp -d)"
+          export HOME="$TEST_HOME"
+          export RUSTUP_HOME="$ORIGINAL_HOME/.rustup"
+          export CARGO_HOME="$ORIGINAL_HOME/.cargo"
+
+          ./install.sh
+          test -x "$HOME/.cxxpm/bin/cxxpm"
+          grep -q '>>> cxxpm initialize >>>' "$HOME/.profile"
+
+          ./install.sh
+          test "$(grep -c '>>> cxxpm initialize >>>' "$HOME/.profile")" = "1"
+
+          bash -c 'source "$HOME/.cxxpm/env"; cxxpm --version'
+
+          ./uninstall.sh
+          test ! -e "$HOME/.cxxpm/bin/cxxpm"
+          ! grep -q '>>> cxxpm initialize >>>' "$HOME/.profile"
+
+      - name: Test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $testHome = Join-Path $env:RUNNER_TEMP "cxxpm-install-home"
+          if (Test-Path $testHome) { Remove-Item -Recurse -Force $testHome }
+
+          .\install.ps1 -CxxpmHome $testHome
+          & (Join-Path $testHome "bin\cxxpm.exe") --version
+          if (-not (($env:Path -split ';') -contains (Join-Path $testHome "bin"))) {
+            $env:Path = "$(Join-Path $testHome 'bin');$env:Path"
+          }
+
+          .\install.ps1 -CxxpmHome $testHome -Uninstall
+          if (Test-Path (Join-Path $testHome "bin\cxxpm.exe")) {
+            throw "cxxpm.exe was not removed by uninstall"
+          }

@@ -1,5 +1,7 @@
 # cxxpm
 
+[![CI](https://github.com/daniil-verba/cxxpm/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/daniil-verba/cxxpm/actions/workflows/ci.yml)
+
 A cross-platform C++ package manager and build tool written in Rust with **zero external crate dependencies**.
 
 **Current version: 0.2.0**
@@ -179,6 +181,17 @@ If `CMakeLists.txt` exists in the project directory, `cxxpm build` always uses C
 | `uninstall` | TODO | Uninstall a C++ binary |
 
 Commands marked TODO are listed in help with a `(TODO)` marker and currently exit with an error.
+
+## Development and checks
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo build --release
+```
+
+CI runs these checks on Ubuntu, macOS, and Windows, and also tests `install.sh` / `uninstall.sh` on Unix and `install.ps1` on Windows.
 
 ## License
 

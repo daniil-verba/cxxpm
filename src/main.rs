@@ -616,11 +616,9 @@ fn check_args(args: &[String]) {
 }
 
 fn merge_profile(current: Option<Profile>, new: Profile) -> Profile {
-    if let Some(previous) = current {
-        if previous != new {
-            eprintln!("error: `--debug` and `--release` cannot be used together");
-            process::exit(1);
-        }
+    if current.is_some_and(|previous| previous != new) {
+        eprintln!("error: `--debug` and `--release` cannot be used together");
+        process::exit(1);
     }
     new
 }
@@ -831,11 +829,12 @@ fn parse_cmake_lists(cmake_path: &Path, config: &mut Config) {
                     config.name = clean_name.to_string();
                 }
             }
-            for i in 0..tokens.len() {
-                if tokens[i].eq_ignore_ascii_case("VERSION") {
-                    if let Some(&ver) = tokens.get(i + 1) {
-                        config.version = ver.trim_matches('"').to_string();
-                    }
+            for (i, token) in tokens.iter().enumerate() {
+                if !token.eq_ignore_ascii_case("VERSION") {
+                    continue;
+                }
+                if let Some(&ver) = tokens.get(i + 1) {
+                    config.version = ver.trim_matches('"').to_string();
                 }
             }
         }
@@ -853,10 +852,11 @@ fn parse_cmake_lists(cmake_path: &Path, config: &mut Config) {
 
         if lower.contains("cxx_std_") {
             for token in stmt.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
-                if let Some(num) = token.strip_prefix("cxx_std_") {
-                    if num.chars().all(|c| c.is_ascii_digit()) {
-                        config.standard = format!("C++{num}");
-                    }
+                if let Some(num) = token
+                    .strip_prefix("cxx_std_")
+                    .filter(|num| num.chars().all(|c| c.is_ascii_digit()))
+                {
+                    config.standard = format!("C++{num}");
                 }
             }
         }
@@ -905,14 +905,15 @@ int main() {
     ];
 
     for (file_path, content) in source_files {
-        if overwrite_sources || !file_path.exists() {
-            if let Err(e) = fs::write(&file_path, content) {
-                eprintln!(
-                    "error: failed to create file `{}`: {e}",
-                    file_path.display()
-                );
-                process::exit(1);
-            }
+        if !overwrite_sources && file_path.exists() {
+            continue;
+        }
+        if let Err(e) = fs::write(&file_path, content) {
+            eprintln!(
+                "error: failed to create file `{}`: {e}",
+                file_path.display()
+            );
+            process::exit(1);
         }
     }
     let toml_path = project_path.join("cxxpm.toml");
@@ -923,14 +924,15 @@ int main() {
 
     if config.cmake {
         let cmake_path = project_path.join("CMakeLists.txt");
-        if !cmake_path.exists() {
-            if let Err(e) = fs::write(&cmake_path, cmake_lists_template(config)) {
-                eprintln!(
-                    "error: failed to create file `{}`: {e}",
-                    cmake_path.display()
-                );
-                process::exit(1);
-            }
+        if cmake_path.exists() {
+            return;
+        }
+        if let Err(e) = fs::write(&cmake_path, cmake_lists_template(config)) {
+            eprintln!(
+                "error: failed to create file `{}`: {e}",
+                cmake_path.display()
+            );
+            process::exit(1);
         }
     }
 }
